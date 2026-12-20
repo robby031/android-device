@@ -5,7 +5,7 @@ on:
         branches:
             - main
     schedule:
-        - cron: "0 3 * * 1" 
+        - cron: "0 3 * * 1"
     workflow_dispatch:
 
 permissions:
@@ -70,10 +70,12 @@ jobs:
             END {
               print "\n]"
             }
-          ' devices.utf8.csv > devices.json
-
-          jq empty devices.json
+          ' devices.utf8.csv > devices.raw.json
+          
+          jq 'unique_by([.device, .model])' devices.raw.json > devices.json
           test -s devices.json
+
+          echo "Before: $(jq 'length' devices.raw.json) | After dedup: $(jq 'length' devices.json)"
 
       - name: Push devices.json
         env:
