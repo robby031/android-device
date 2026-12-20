@@ -1,0 +1,102 @@
+name: Scrape
+
+on:
+  schedule:
+    - cron: "0 3 * * 1" 
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+
+      - name: Bump devices.json
+        run: |
+          set -euo pipefail
+
+          CSV_URL="https://storage.googleapis.com/play_public/supported_devices.csv"
+          curl -fsSL -A "Mozilla/5.0" "$CSV_URL" -o supported_devices.csv
+          if head -c 2 supported_devices.csv | od -An -tx1 | grep -qiE 'ff fe|fe ff'; then
+            iconv -f UTF-16LE -t UTF-8//IGNORE supported_devices.csv > devices.utf8.csv
+          else
+            cp supported_devices.csv devices.utf8.csv
+          fi
+
+          awk '
+            BEGIN {
+              FPAT = "([^,]*)|(\"([^\"]|\"\")*\")"
+              print "["
+              first = 1
+            }
+            function clean(s,    t) {
+              t = s
+              gsub(/^"|"$/, "", t)
+              gsub(/""/, "\"", t)
+              gsub(/^[ \t\r\n]+|[ \t\r\n]+$/, "", t)
+              return t
+            }
+            function esc(s) {
+              gsub(/\\/, "\\\\", s)
+              gsub(/"/, "\\\"", s)
+              gsub(/\r/, "", s)
+              gsub(/\n/, "\\n", s)
+              return s
+            }
+            NR == 1 {
+              for (i = 1; i <= NF; i++) {
+                h = tolower(clean($i))
+                if (h == "device") dev_idx = i
+                if (h == "model")  mod_idx = i
+              }
+              next
+            }
+            {
+              dev = (dev_idx > 0 ? clean($dev_idx) : "")
+              mod = (mod_idx > 0 ? clean($mod_idx) : "")
+              if (dev != "" || mod != "") {
+                if (!first) printf ",\n"
+                first = 0
+                printf "  {\"device\":\"%s\",\"model\":\"%s\"}", esc(dev), esc(mod)
+              }
+            }
+            END {
+              print "\n]"
+            }
+          ' devices.utf8.csv > devices.json
+
+          jq empty devices.json
+          test -s devices.json
+
+      - name: Push devices.json
+        env:
+          TARGET_BRANCH: data
+        run: |
+          set -euo pipefail
+
+          WORKTREE_DIR="$(mktemp -d)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git fetch origin "${TARGET_BRANCH}" 2>/dev/null || true
+          if git show-ref --verify --quiet "refs/remotes/origin/${TARGET_BRANCH}"; then
+            git worktree add -B "${TARGET_BRANCH}" "${WORKTREE_DIR}" "origin/${TARGET_BRANCH}"
+          else
+            git worktree add --orphan -b "${TARGET_BRANCH}" "${WORKTREE_DIR}"
+          fi
+
+          cp devices.json "${WORKTREE_DIR}/devices.json"
+          cd "${WORKTREE_DIR}"
+
+          git add devices.json
+          if git diff --cached --quiet; then
+            echo "No changes devices.json, skip commit."
+            exit 0
+          fi
+
+          git commit -m "chore(scrape): update devices.json ($(date -u +'%Y-%m-%d'))"
+          git push -u origin "${TARGET_BRANCH}"
